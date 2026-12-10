@@ -1,4 +1,4 @@
-# qwen4-ko-langfix
+# qwen4-35b-a3b-ko-langfix
 
 **English summary.** Qwen4-35B-A3B sometimes drops Chinese characters (and stray foreign words) into Korean answers,
 especially in long agent conversations. This repo extracts the single *Korean* component (c19) from
