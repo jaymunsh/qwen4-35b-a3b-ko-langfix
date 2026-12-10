@@ -13,6 +13,14 @@ LoRA cost 6–10% on coding and agent chats. Small samples (2–4 runs per promp
 Qwen4-35B-A3B를 한국어로 쓰면 답에 한자(중국어)가 섞이는 문제를, 출력층 LoRA의 **한국어 성분 하나만** 골라 가중치에 합쳐서 줄입니다.
 MLX 4bit 모델 기준으로 7개 shard 중 `lm_head`가 든 1개(약 1GB)만 새로 쓰고, 나머지는 원본을 링크합니다.
 
+**빠른 설치** (Apple Silicon Mac, 원본 `mlx-community/Qwen4-35B-A3B-4bit`가 `~/models`에 있을 때). 자세한 안내와 AI 코딩 도구용 프롬프트는 **[INSTALL.md](INSTALL.md)**.
+
+```sh
+git clone https://github.com/jaymunsh/qwen4-35b-a3b-ko-langfix.git && cd qwen4-35b-a3b-ko-langfix
+python3.12 -m venv .venv && . .venv/bin/activate && pip install -r requirements.txt
+python scripts/merge_mlx.py ~/models/Qwen4-35B-A3B-4bit adapter ~/models/Qwen4-35B-A3B-4bit-langfix-ko-only
+```
+
 ## 문제
 
 로컬 Qwen4를 에이전트(Hermes)에 붙여 한국어로 쓰면, 문맥이 길어질수록 이런 답이 나옵니다.
@@ -104,17 +112,56 @@ python scripts/merge_mlx.py ~/models/Qwen4-35B-A3B-4bit adapter ~/models/Qwen4-3
 
 - 원본 모델은 `mlx-community/Qwen4-35B-A3B-4bit`(affine 4bit, group 64)로 시험했습니다. 스크립트는 `config.json`의 `quantization`과
   `model.safetensors.index.json`에서 `lm_head`가 든 shard를 찾아 그 파일만 새로 씁니다. 나머지 파일은 원본으로의 심볼릭 링크라 추가 용량은 약 1GB입니다.
-- **mlx-lm**: `mlx_lm.server --model ~/models/Qwen4-35B-A3B-4bit-langfix-ko-only` 처럼 원본 대신 새 폴더를 지정합니다.
-- **Splash 등 로컬 런처**: 모델 경로를 새 폴더로 바꾸면 됩니다. 추측 디코딩 보조 모델(DFlash2 등)은 원본용 그대로 씁니다.
+- **Splash (1.8.0-m1, 시험함)**: 모델 경로를 새 폴더로 바꾸면 됩니다. 추측 디코딩 보조 모델(DFlash2 등)은 원본용 그대로 씁니다.
+- **mlx-lm·LM Studio 등 (시험 안 함)**: 원본과 같은 형식이라 `mlx_lm.server --model ~/models/Qwen4-35B-A3B-4bit-langfix-ko-only` 처럼 원본 대신 새 폴더를 지정하면 될 것입니다.
+- 단계별 안내, 결과 확인(SHA-256), 되돌리기, 자주 묻는 것은 [INSTALL.md](INSTALL.md)에 있습니다.
 - 원본 LoRA 전체(37성분)를 합치려면 어댑터 자리에 원본 `peft/` 폴더를 넣으면 됩니다(전체 보정 v2와 같은 결과).
 - 다른 성분 조합: `scripts/extract_adapter.py <원본 peft 폴더> <출력> --components 19 36`
 
-### 병합 방식 (v2)
+### 합치는 원리 (병합 방식 v2)
+
+**safetensors 파일은 "이름 붙은 텐서(숫자 배열)"의 모음**입니다. 원본 모델은 7개 파일(shard)로 나뉘어 있고,
+어떤 이름이 어느 파일에 있는지는 `model.safetensors.index.json`에 적혀 있습니다. 출력층 `lm_head`는 7번 shard에 있고,
+이 파일에는 텐서가 289개 들어 있습니다. 4bit 양자화 때문에 `lm_head` 하나가 텐서 세 개로 저장됩니다.
+
+| 텐서 이름 | 모양 | 형식 | 뜻 |
+|---|---|---|---|
+| `lm_head.weight` | 248,320 × 256 | uint32 | 4bit 정수(0~15) 8개씩 한 칸에 묶음. 256 × 8 = 2,048 = 은닉 차원 |
+| `lm_head.scales` | 248,320 × 32 | bf16 | 64개 묶음(group)마다 배율 하나. 2,048 ÷ 64 = 32 |
+| `lm_head.biases` | 248,320 × 32 | bf16 | 64개 묶음마다 기준값 하나 |
+
+행 248,320개는 토큰(어휘) 하나씩입니다. 실제 가중치 값은 이렇게 복원합니다.
 
 ```
-W' = quantize( dequantize(W) + B·A )      # 같은 affine 4bit, group 64로 다시 양자화
-보정이 0인 행(B 행이 0)은 원본 packed 비트·scales·biases를 그대로 둠
+실제 값 = 4bit 정수(0~15) × scale + bias        # 64개 묶음마다 scale·bias 하나
 ```
+
+합치는 단계:
+
+1. **풀기**: `weight`·`scales`·`biases`로 실제 값 행렬 W(248,320 × 2,048)를 복원합니다.
+2. **보정 만들기**: ΔW = B·A. A는 한국어 감지기(길이 2,048 벡터 하나), B는 토큰별 "얼마나 누를지"(248,320개 값)입니다. rank 1이라 바깥곱 하나입니다.
+3. **더하기**: W + ΔW.
+4. **다시 묶기**: 원본과 같은 방식(affine 4bit, group 64)으로 다시 양자화합니다. 보정이 0인 행(B 값이 0인 토큰, 한글 등)은 다시 묶지 않고 원본 비트·scales·biases를 그대로 둡니다.
+5. **저장**: 같은 이름(`lm_head.weight/scales/biases`)으로 새 7번 shard에 씁니다. 나머지 286개 텐서는 그대로 옮기고, 이름과 파일 위치가 바뀌지 않으므로 `index.json`은 고칠 필요가 없습니다.
+
+```mermaid
+flowchart LR
+    Q["원본 7번 shard<br/>lm_head.weight (4bit 묶음)<br/>scales · biases"] -- "1 풀기" --> W["W<br/>248,320 × 2,048"]
+    AD["adapter<br/>A (2,048) · B (248,320)"] -- "2 B·A" --> D["ΔW"]
+    W --> P(("3 +"))
+    D --> P
+    P -- "4 다시 묶기<br/>(보정 0인 행은 원본 유지)" --> N["새 lm_head<br/>weight · scales · biases"]
+    N -- "5 같은 이름으로 저장" --> S["새 7번 shard<br/>(나머지 286개 텐서 그대로)"]
+    O["원본 1~6번 shard, config, tokenizer"] -. "링크" .-> F["새 모델 폴더"]
+    S --> F
+```
+
+**왜 미리 더해도 되나.** LoRA를 붙인 출력층은 `W·x + B·A·x`를 계산하는데, 이는 `(W + B·A)·x`와 같습니다.
+그래서 더한 결과를 원래 자리에 저장해 두면, LoRA 기능이 없는 엔진도 "숫자만 조금 다른 원래 모델"로 그대로 돌립니다.
+
+**반올림 손실.** 다시 묶을 때 값은 4bit 칸(그 묶음의 scale 간격) 중 가까운 칸으로 반올림됩니다.
+보정이 한 칸보다 작으면 일부가 깎이거나 사라집니다. 그래서 c19의 강한 한자 단계(-4.81)는 97% 남지만,
+약한 라틴 단계 -1.80은 47%, -0.80은 25%만 남습니다([독립 검증](#독립-검증-claude-fable) 참고).
 
 c19에서 보정이 있는 행은 248,320개 중 214,724개이고, 33,596개 행은 원본과 비트 단위로 같습니다.
 
@@ -131,7 +178,7 @@ python figures/make_figures.py   # data/*.csv → figures/*.png
 | 확인 | 결과 |
 |---|---|
 | `adapter/`가 원본 어댑터의 19번 성분과 같은가 | `lora_A`, `lora_B` 모두 bf16 값 그대로 일치, `B·A`(float32)도 원본 `B[:,19:20]·A[19:20]`과 완전 일치 |
-| `merge_mlx.py`로 만든 7번 shard = 시험에 쓴 ko-only v2 shard | **289개 텐서 모두 dtype·shape·값 일치, 파일도 바이트 단위로 동일** (SHA-256 `45acf5b1…3d2d46`). `lm_head` 외 286개 텐서는 원본과 동일 |
+| `merge_mlx.py`로 만든 7번 shard = 시험에 쓴 ko-only v2 shard | **289개 텐서 모두 dtype·shape·값 일치, 파일도 바이트 단위로 동일** (SHA-256 `45acf5b16c744219c74d90a7c56c044cdbef4972152d6cbc88645685be3d2d46`). `lm_head` 외 286개 텐서는 원본과 동일 |
 | 원본 37성분 어댑터로 병합 = 시험에 쓴 전체 v2 shard | 바이트 단위로 동일 |
 | `analyze_components.py` 출력 = `data/components.csv`, `data/c19_levels.csv` | 37성분 표는 바이트 단위로 동일, 단계 표는 수치 열 모두 일치 |
 
