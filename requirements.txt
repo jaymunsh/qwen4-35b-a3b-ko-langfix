@@ -1,0 +1,5 @@
+mlx>=0.32
+numpy>=2.0
+safetensors>=0.4
+tokenizers>=0.20
+matplotlib>=3.9

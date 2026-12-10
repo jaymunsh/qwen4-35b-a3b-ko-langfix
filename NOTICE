@@ -1,0 +1,16 @@
+qwen4-ko-langfix
+Copyright 2026 the qwen4-ko-langfix contributors
+
+This project contains a derived work of:
+
+  Qwen4-35B-A3B Multilingual-Fix LoRA
+  https://huggingface.co/LPFchan/Qwen4-35B-A3B-Multilingual-Fix-LoRA
+  revision b34eb577a3a488f593a992c8f7a2f82cbf940a67, file peft/adapter_model.safetensors
+  Licensed under the Apache License, Version 2.0.
+
+adapter/adapter_model.safetensors keeps only component 19 (rank 1) of that adapter:
+lora_A row 19 and lora_B column 19, unmodified bf16 values. adapter/adapter_config.json is the
+original config with r and lora_alpha changed from 37 to 1.
+
+The adapter is meant for the Qwen4-35B-A3B model by the Qwen team (Alibaba Cloud), which is
+distributed under its own license. No base model weights are included in this repository.

@@ -1,0 +1,13 @@
+variant,category,answers,answers_with_hanja
+original,ko,24,15
+full-v2,ko,24,0
+ko-only-v2,ko,24,0
+original,replay-27K,4,3
+full-v2,replay-27K,4,0
+ko-only-v2,replay-27K,4,0
+original,replay-50K,4,0
+full-v2,replay-50K,4,0
+ko-only-v2,replay-50K,4,0
+original,code,8,2
+full-v2,code,8,0
+ko-only-v2,code,8,0
